@@ -1,0 +1,215 @@
+(define-constant contract-owner tx-sender)
+(define-constant err-owner-only (err u100))
+(define-constant err-not-found (err u101))
+(define-constant err-already-exists (err u102))
+(define-constant err-invalid-amount (err u103))
+(define-constant err-not-member (err u104))
+(define-constant err-already-paid (err u105))
+(define-constant err-round-not-active (err u106))
+(define-constant err-insufficient-balance (err u107))
+(define-constant err-circle-full (err u108))
+(define-constant err-already-received (err u109))
+
+(define-data-var next-circle-id uint u1)
+
+(define-map circles
+  { circle-id: uint }
+  {
+    name: (string-ascii 50),
+    contribution-amount: uint,
+    max-members: uint,
+    current-members: uint,
+    round-duration: uint,
+    current-round: uint,
+    total-rounds: uint,
+    created-at: uint,
+    active: bool
+  }
+)
+
+(define-map circle-members
+  { circle-id: uint, member: principal }
+  {
+    joined-at: uint,
+    contributions-made: uint,
+    has-received: bool,
+    received-at: uint
+  }
+)
+
+(define-map member-list
+  { circle-id: uint, position: uint }
+  { member: principal }
+)
+
+(define-map circle-balance
+  { circle-id: uint }
+  { balance: uint }
+)
+
+(define-map round-recipients
+  { circle-id: uint, round: uint }
+  { recipient: principal }
+)
+
+(define-public (create-circle (name (string-ascii 50)) (contribution-amount uint) (max-members uint) (round-duration uint))
+  (let
+    (
+      (circle-id (var-get next-circle-id))
+    )
+    (asserts! (> contribution-amount u0) err-invalid-amount)
+    (asserts! (and (>= max-members u2) (<= max-members u20)) err-invalid-amount)
+    (asserts! (> round-duration u0) err-invalid-amount)
+    
+    (map-set circles
+      { circle-id: circle-id }
+      {
+        name: name,
+        contribution-amount: contribution-amount,
+        max-members: max-members,
+        current-members: u0,
+        round-duration: round-duration,
+        current-round: u1,
+        total-rounds: max-members,
+        created-at: stacks-block-height,
+        active: true
+      }
+    )
+    
+    (map-set circle-balance { circle-id: circle-id } { balance: u0 })
+    (var-set next-circle-id (+ circle-id u1))
+    (ok circle-id)
+  )
+)
+
+(define-public (join-circle (circle-id uint))
+  (let
+    (
+      (circle (unwrap! (map-get? circles { circle-id: circle-id }) err-not-found))
+      (current-members (get current-members circle))
+    )
+    (asserts! (get active circle) err-round-not-active)
+    (asserts! (< current-members (get max-members circle)) err-circle-full)
+    (asserts! (is-none (map-get? circle-members { circle-id: circle-id, member: tx-sender })) err-already-exists)
+    
+    (map-set circle-members
+      { circle-id: circle-id, member: tx-sender }
+      {
+        joined-at: stacks-block-height,
+        contributions-made: u0,
+        has-received: false,
+        received-at: u0
+      }
+    )
+    
+    (map-set member-list
+      { circle-id: circle-id, position: current-members }
+      { member: tx-sender }
+    )
+    
+    (map-set circles
+      { circle-id: circle-id }
+      (merge circle { current-members: (+ current-members u1) })
+    )
+    
+    (ok true)
+  )
+)
+
+(define-public (contribute (circle-id uint))
+  (let
+    (
+      (circle (unwrap! (map-get? circles { circle-id: circle-id }) err-not-found))
+      (member-data (unwrap! (map-get? circle-members { circle-id: circle-id, member: tx-sender }) err-not-member))
+      (circle-bal (unwrap! (map-get? circle-balance { circle-id: circle-id }) err-not-found))
+      (contribution-amount (get contribution-amount circle))
+    )
+    (asserts! (get active circle) err-round-not-active)
+    
+    (try! (stx-transfer? contribution-amount tx-sender (as-contract tx-sender)))
+    
+    (map-set circle-members
+      { circle-id: circle-id, member: tx-sender }
+      (merge member-data { contributions-made: (+ (get contributions-made member-data) u1) })
+    )
+    
+    (map-set circle-balance
+      { circle-id: circle-id }
+      { balance: (+ (get balance circle-bal) contribution-amount) }
+    )
+    
+    (ok true)
+  )
+)
+
+(define-public (distribute-round (circle-id uint) (recipient principal))
+  (let
+    (
+      (circle (unwrap! (map-get? circles { circle-id: circle-id }) err-not-found))
+      (member-data (unwrap! (map-get? circle-members { circle-id: circle-id, member: recipient }) err-not-member))
+      (circle-bal (unwrap! (map-get? circle-balance { circle-id: circle-id }) err-not-found))
+      (current-round (get current-round circle))
+      (total-payout (* (get contribution-amount circle) (get current-members circle)))
+    )
+    (asserts! (get active circle) err-round-not-active)
+    (asserts! (not (get has-received member-data)) err-already-received)
+    (asserts! (>= (get balance circle-bal) total-payout) err-insufficient-balance)
+    
+    (try! (as-contract (stx-transfer? total-payout tx-sender recipient)))
+    
+    (map-set circle-members
+      { circle-id: circle-id, member: recipient }
+      (merge member-data { 
+        has-received: true,
+        received-at: stacks-block-height
+      })
+    )
+    
+    (map-set round-recipients
+      { circle-id: circle-id, round: current-round }
+      { recipient: recipient }
+    )
+    
+    (map-set circle-balance
+      { circle-id: circle-id }
+      { balance: (- (get balance circle-bal) total-payout) }
+    )
+    
+    (if (>= (+ current-round u1) (get total-rounds circle))
+      (map-set circles
+        { circle-id: circle-id }
+        (merge circle { active: false })
+      )
+      (map-set circles
+        { circle-id: circle-id }
+        (merge circle { current-round: (+ current-round u1) })
+      )
+    )
+    
+    (ok true)
+  )
+)
+
+(define-read-only (get-circle-info (circle-id uint))
+  (map-get? circles { circle-id: circle-id })
+)
+
+(define-read-only (get-member-info (circle-id uint) (member principal))
+  (map-get? circle-members { circle-id: circle-id, member: member })
+)
+
+(define-read-only (get-circle-balance (circle-id uint))
+  (map-get? circle-balance { circle-id: circle-id })
+)
+
+(define-read-only (get-round-recipient (circle-id uint) (round uint))
+  (map-get? round-recipients { circle-id: circle-id, round: round })
+)
+
+(define-read-only (is-member (circle-id uint) (member principal))
+  (is-some (map-get? circle-members { circle-id: circle-id, member: member }))
+)
+
+(define-read-only (get-next-circle-id)
+  (var-get next-circle-id)
+)
