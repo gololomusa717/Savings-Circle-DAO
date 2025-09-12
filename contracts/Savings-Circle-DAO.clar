@@ -213,3 +213,76 @@
 (define-read-only (get-next-circle-id)
   (var-get next-circle-id)
 )
+
+
+(define-non-fungible-token membership-sbt uint)
+(define-data-var next-sbt-id uint u1)
+
+(define-map minted-sbt
+  { circle-id: uint, member: principal }
+  { token-id: uint, minted-at: uint }
+)
+
+(define-map token-metadata
+  { token-id: uint }
+  { circle-id: uint, member: principal }
+)
+
+(define-public (claim-membership-sbt (circle-id uint))
+  (let
+    (
+      (circle (unwrap! (map-get? circles { circle-id: circle-id }) err-not-found))
+      (member-data (unwrap! (map-get? circle-members { circle-id: circle-id, member: tx-sender }) err-not-member))
+      (token-id (var-get next-sbt-id))
+    )
+    (asserts! (is-none (map-get? minted-sbt { circle-id: circle-id, member: tx-sender })) err-already-exists)
+    
+    (try! (nft-mint? membership-sbt token-id tx-sender))
+    
+    (map-set minted-sbt
+      { circle-id: circle-id, member: tx-sender }
+      { token-id: token-id, minted-at: stacks-block-height }
+    )
+    
+    (map-set token-metadata
+      { token-id: token-id }
+      { circle-id: circle-id, member: tx-sender }
+    )
+    
+    (var-set next-sbt-id (+ token-id u1))
+    (ok token-id)
+  )
+)
+
+(define-public (burn-membership-sbt (token-id uint))
+  (let
+    (
+      (owner (unwrap! (nft-get-owner? membership-sbt token-id) err-not-found))
+      (metadata (unwrap! (map-get? token-metadata { token-id: token-id }) err-not-found))
+    )
+    (asserts! (is-eq owner tx-sender) err-not-member)
+    
+    (try! (nft-burn? membership-sbt token-id tx-sender))
+    
+    (map-delete minted-sbt { circle-id: (get circle-id metadata), member: tx-sender })
+    (map-delete token-metadata { token-id: token-id })
+    
+    (ok true)
+  )
+)
+
+(define-read-only (get-member-sbt (circle-id uint) (member principal))
+  (map-get? minted-sbt { circle-id: circle-id, member: member })
+)
+
+(define-read-only (get-sbt-metadata (token-id uint))
+  (map-get? token-metadata { token-id: token-id })
+)
+
+(define-read-only (has-membership-badge (circle-id uint) (member principal))
+  (is-some (map-get? minted-sbt { circle-id: circle-id, member: member }))
+)
+
+(define-read-only (get-next-sbt-id)
+  (var-get next-sbt-id)
+)
