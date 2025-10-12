@@ -10,6 +10,11 @@
 (define-constant err-circle-full (err u108))
 (define-constant err-already-received (err u109))
 
+(define-constant err-withdrawal-not-allowed (err u110))
+(define-constant err-no-contributions (err u111))
+
+(define-data-var emergency-penalty-percent uint u10)
+
 (define-data-var next-circle-id uint u1)
 
 (define-map circles
@@ -285,4 +290,75 @@
 
 (define-read-only (get-next-sbt-id)
   (var-get next-sbt-id)
+)
+
+(define-map emergency-withdrawals
+  { circle-id: uint, member: principal }
+  { withdrawn-amount: uint, withdrawn-at: uint, penalty-paid: uint }
+)
+
+(define-public (emergency-withdraw (circle-id uint))
+  (let
+    (
+      (circle (unwrap! (map-get? circles { circle-id: circle-id }) err-not-found))
+      (member-data (unwrap! (map-get? circle-members { circle-id: circle-id, member: tx-sender }) err-not-member))
+      (circle-bal (unwrap! (map-get? circle-balance { circle-id: circle-id }) err-not-found))
+      (contributions-made (get contributions-made member-data))
+      (contribution-amount (get contribution-amount circle))
+      (total-contributed (* contributions-made contribution-amount))
+      (penalty-rate (var-get emergency-penalty-percent))
+      (penalty-amount (/ (* total-contributed penalty-rate) u100))
+      (withdrawal-amount (- total-contributed penalty-amount))
+    )
+    (asserts! (> contributions-made u0) err-no-contributions)
+    (asserts! (not (get has-received member-data)) err-withdrawal-not-allowed)
+    (asserts! (is-none (map-get? emergency-withdrawals { circle-id: circle-id, member: tx-sender })) err-already-exists)
+    (asserts! (>= (get balance circle-bal) total-contributed) err-insufficient-balance)
+    
+    (try! (as-contract (stx-transfer? withdrawal-amount tx-sender tx-sender)))
+    
+    (map-set emergency-withdrawals
+      { circle-id: circle-id, member: tx-sender }
+      { 
+        withdrawn-amount: withdrawal-amount,
+        withdrawn-at: stacks-block-height,
+        penalty-paid: penalty-amount
+      }
+    )
+    
+    (map-set circle-balance
+      { circle-id: circle-id }
+      { balance: (- (get balance circle-bal) withdrawal-amount) }
+    )
+    
+    (map-set circle-members
+      { circle-id: circle-id, member: tx-sender }
+      (merge member-data { contributions-made: u0 })
+    )
+    
+    (ok withdrawal-amount)
+  )
+)
+
+(define-read-only (get-withdrawal-info (circle-id uint) (member principal))
+  (map-get? emergency-withdrawals { circle-id: circle-id, member: member })
+)
+
+(define-read-only (calculate-withdrawal-amount (circle-id uint) (member principal))
+  (let
+    (
+      (circle (unwrap! (map-get? circles { circle-id: circle-id }) err-not-found))
+      (member-data (unwrap! (map-get? circle-members { circle-id: circle-id, member: member }) err-not-member))
+      (contributions-made (get contributions-made member-data))
+      (contribution-amount (get contribution-amount circle))
+      (total-contributed (* contributions-made contribution-amount))
+      (penalty-rate (var-get emergency-penalty-percent))
+      (penalty-amount (/ (* total-contributed penalty-rate) u100))
+    )
+    (ok {
+      total-contributed: total-contributed,
+      penalty: penalty-amount,
+      net-withdrawal: (- total-contributed penalty-amount)
+    })
+  )
 )
