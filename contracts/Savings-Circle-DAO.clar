@@ -362,3 +362,107 @@
     })
   )
 )
+
+
+(define-map member-reputation
+  { member: principal }
+  { 
+    total-score: int,
+    circles-participated: uint,
+    contributions-count: uint,
+    last-updated: uint
+  }
+)
+
+(define-map reputation-history
+  { member: principal, circle-id: uint }
+  {
+    score-change: int,
+    final-score: int,
+    reason: (string-ascii 30)
+  }
+)
+
+(define-data-var reputation-contribution-reward int 5)
+(define-data-var reputation-withdrawal-penalty int -25)
+(define-data-var reputation-completion-bonus int 50)
+
+(define-private (update-reputation (member principal) (score-delta int) (circle-id uint) (reason (string-ascii 30)))
+  (let
+    (
+      (current-rep (default-to 
+        { total-score: 0, circles-participated: u0, contributions-count: u0, last-updated: u0 }
+        (map-get? member-reputation { member: member })
+      ))
+      (new-score (+ (get total-score current-rep) score-delta))
+    )
+    (map-set member-reputation
+      { member: member }
+      (merge current-rep { 
+        total-score: new-score,
+        last-updated: stacks-block-height
+      })
+    )
+    (map-set reputation-history
+      { member: member, circle-id: circle-id }
+      { score-change: score-delta, final-score: new-score, reason: reason }
+    )
+    true
+  )
+)
+
+(define-public (record-contribution-reputation (circle-id uint) (member principal))
+  (begin
+    (asserts! (is-member circle-id member) err-not-member)
+    (update-reputation member (var-get reputation-contribution-reward) circle-id "contribution")
+    (ok true)
+  )
+)
+
+(define-public (record-withdrawal-reputation (circle-id uint) (member principal))
+  (begin
+    (asserts! (is-member circle-id member) err-not-member)
+    (update-reputation member (var-get reputation-withdrawal-penalty) circle-id "emergency-withdrawal")
+    (ok true)
+  )
+)
+
+(define-public (record-circle-completion (circle-id uint) (member principal))
+  (begin
+    (asserts! (is-member circle-id member) err-not-member)
+    (let
+      (
+        (current-rep (unwrap! (map-get? member-reputation { member: member }) err-not-found))
+      )
+      (update-reputation member (var-get reputation-completion-bonus) circle-id "circle-completed")
+      (map-set member-reputation
+        { member: member }
+        (merge current-rep { circles-participated: (+ (get circles-participated current-rep) u1) })
+      )
+      (ok true)
+    )
+  )
+)
+
+(define-read-only (get-reputation (member principal))
+  (ok (default-to 
+    { total-score: 0, circles-participated: u0, contributions-count: u0, last-updated: u0 }
+    (map-get? member-reputation { member: member })
+  ))
+)
+
+(define-read-only (get-reputation-history (member principal) (circle-id uint))
+  (map-get? reputation-history { member: member, circle-id: circle-id })
+)
+
+(define-read-only (is-trustworthy (member principal) (threshold int))
+  (let
+    (
+      (rep (default-to 
+        { total-score: 0, circles-participated: u0, contributions-count: u0, last-updated: u0 }
+        (map-get? member-reputation { member: member })
+      ))
+    )
+    (>= (get total-score rep) threshold)
+  )
+)
